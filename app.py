@@ -37,7 +37,7 @@ def black_scholes_greeks(S, K, T, r, sigma, option_type="Call"):
                  + r * K * np.exp(-r * T) * norm.cdf(-d2)) / 365
 
     gamma = norm.pdf(d1) / (S * sigma * np.sqrt(T))
-    vega = (S * norm.pdf(d1) * np.sqrt(T)) / 100  # per 1% change in IV
+    vega = (S * norm.pdf(d1) * np.sqrt(T)) / 100
 
     return {
         "Price": round(price, 2),
@@ -55,7 +55,7 @@ def get_sample_chain(ticker):
         spot = 24250.0
         strikes = np.arange(23500, 25050, 100)
         step = 100
-    else:  # Infosys Ltd (INFY)
+    else:
         spot = 1860.0
         strikes = np.arange(1720, 2020, 20)
         step = 20
@@ -65,7 +65,6 @@ def get_sample_chain(ticker):
 
     for k in strikes:
         dist = (k - spot) / step
-        # Realistic OI clustering near ATM and round resistance/support levels
         c_oi = int(max(1500, (18000 - abs(dist - 2.5) * 1800) + np.random.randint(-1200, 2500)))
         p_oi = int(max(1500, (19000 - abs(dist + 2.5) * 1800) + np.random.randint(-1200, 2500)))
         c_chg = int(np.random.randint(-1500, 3500))
@@ -76,8 +75,8 @@ def get_sample_chain(ticker):
         c_iv = round((iv_base + smile) * 100, 2)
         p_iv = round((iv_base + smile + 0.005) * 100, 2)
 
-        c_price = black_scholes_greeks(spot, k, 7/365, 0.065, c_iv/100, "Call")["Price"]
-        p_price = black_scholes_greeks(spot, k, 7/365, 0.065, p_iv/100, "Put")["Price"]
+        c_price = black_scholes_greeks(spot, k, 7 / 365, 0.065, c_iv / 100, "Call")["Price"]
+        p_price = black_scholes_greeks(spot, k, 7 / 365, 0.065, p_iv / 100, "Put")["Price"]
 
         call_oi.append(c_oi)
         put_oi.append(p_oi)
@@ -138,7 +137,6 @@ total_put_oi = chain_df["Put_OI"].sum()
 pcr = round(total_put_oi / max(total_call_oi, 1), 2)
 max_pain = calculate_max_pain(chain_df)
 
-# ATM Straddle & Implied Move
 atm_idx = (chain_df["Strike"] - spot_price).abs().idxmin()
 atm_strike = chain_df.loc[atm_idx, "Strike"]
 atm_straddle = chain_df.loc[atm_idx, "Call_LTP"] + chain_df.loc[atm_idx, "Put_LTP"]
@@ -162,7 +160,6 @@ tab1, tab2, tab3 = st.tabs([
     "🎯 Strategy Payoff Simulator"
 ])
 
-# --- TAB 1: OI & IV CHARTS ---
 with tab1:
     st.subheader("Strike-Wise Open Interest (Support & Resistance)")
     fig_oi = go.Figure()
@@ -198,7 +195,6 @@ with tab1:
     with st.expander("View Full Option Chain Table"):
         st.dataframe(chain_df, use_container_width=True)
 
-# --- TAB 2: BLACK-SCHOLES & GREEKS ---
 with tab2:
     st.subheader("Black-Scholes Option Pricing & Sensitivity Engine")
     g1, g2, g3 = st.columns(3)
@@ -218,7 +214,6 @@ with tab2:
     for idx, (k, v) in enumerate(greeks.items()):
         gk_cols[idx].metric(k, v)
 
-# --- TAB 3: STRATEGY PAYOFF SIMULATOR ---
 with tab3:
     st.subheader("Multi-Leg Strategy Payoff at Expiry")
     strategy = st.selectbox(
@@ -234,27 +229,8 @@ with tab3:
         prem = atm_straddle
         payoff = np.maximum(0, s_range - k1) + np.maximum(0, k1 - s_range) - prem
         desc = f"Buy {k1} Call + Buy {k1} Put | Net Debit: ₹{prem:,.1f} | Breakevens: ₹{k1 - prem:,.0f} & ₹{k1 + prem:,.0f}"
-Use code with caution.
-elif strategy == "Bull Call Spread (Moderately Bullish)":
-k_long = atm_strike
-k_short = atm_strike + 2 * step_size
-c_long = chain_df.loc[chain_df["Strike"] == k_long, "Call_LTP"].values[0]
-c_short = chain_df.loc[chain_df["Strike"] == k_short, "Call_LTP"].values[0]
-net_debit = max(c_long - c_short, 1.0)
-payoff = np.maximum(0, s_range - k_long) - np.maximum(0, s_range - k_short) - net_debit
-desc = f"Buy {k_long} Call + Sell {k_short} Call | Net Debit: ₹{net_debit:,.1f} | Max Profit: ₹{(k_short - k_long - net_debit):,.1f}"
-else:
-k_long = atm_strike
-k_short = atm_strike - 2 * step_size
-p_long = chain_df.loc[chain_df["Strike"] == k_long, "Put_LTP"].values[0]
-p_short = chain_df.loc[chain_df["Strike"] == k_short, "Put_LTP"].values[0]
-net_debit = max(p_long - p_short, 1.0)
-payoff = np.maximum(0, k_long - s_range) - np.maximum(0, k_short - s_range) - net_debit
-desc = f"Buy {k_long} Put + Sell {k_short} Put | Net Debit: ₹{net_debit:,.1f} | Max Profit: ₹{(k_long - k_short - net_debit):,.1f}"
-st.info(desc)
-fig_payoff = go.Figure()
-fig_payoff.add_trace(go.Scatter(x=s_range, y=payoff, mode="lines", name="Expiry P&L", line=dict(color="#00CC96", width=3)))
-fig_payoff.add_hline(y=0, line_dash="dash", line_color="white")
-fig_payoff.add_vline(x=spot_price, line_dash="dot", line_color="yellow", annotation_text="Current Spot")
-fig_payoff.update_layout(xaxis_title="Underlying Spot Price at Expiry (₹)", yaxis_title="Profit / Loss per Share (₹)", height=400)
-st.plotly_chart(fig_payoff, use_container_width=True)
+
+    elif strategy == "Bull Call Spread (Moderately Bullish)":
+        k_long = atm_strike
+        k_short = atm_strike + 2 * step_size
+        c_long = float(chain_df.loc[chain_df["Strike"] == k_long, "Call_LTP"].iloc[0])
