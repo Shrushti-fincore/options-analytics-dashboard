@@ -3,6 +3,7 @@ import pandas as pd
 import numpy as np
 from scipy.stats import norm
 import plotly.graph_objects as go
+import yfinance as yf
 
 # ---------------------------------------------------------
 # 1. PAGE CONFIG & HEADER
@@ -48,7 +49,7 @@ def black_scholes_greeks(S, K, T, r, sigma, option_type="Call"):
     }
 
 # ---------------------------------------------------------
-# 3. SAMPLE DATA GENERATOR (NIFTY / INFOSYS PRESETS)
+# 3. DATA FETCHERS (SAMPLE, LIVE YFINANCE, & CSV)
 # ---------------------------------------------------------
 def get_sample_chain(ticker):
     if ticker == "NIFTY 50 (Sample)":
@@ -100,6 +101,32 @@ def get_sample_chain(ticker):
     })
     return spot, df
 
+@st.cache_data(ttl=300)
+def get_live_expiries(symbol):
+    tk = yf.Ticker(symbol)
+    hist = tk.history(period="5d")
+    spot = float(hist["Close"].iloc[-1]) if not hist.empty else None
+    expiries = list(tk.options) if tk.options else []
+    return spot, expiries
+
+@st.cache_data(ttl=300)
+def get_live_chain(symbol, expiry, spot):
+    tk = yf.Ticker(symbol)
+    opt = tk.option_chain(expiry)
+    calls = opt.calls[["strike", "openInterest", "volume", "impliedVolatility", "lastPrice"]].copy()
+    puts = opt.puts[["strike", "openInterest", "volume", "impliedVolatility", "lastPrice"]].copy()
+
+    calls.columns = ["Strike", "Call_OI", "Call_Chg_OI", "Call_IV", "Call_LTP"]
+    puts.columns = ["Strike", "Put_OI", "Put_Chg_OI", "Put_IV", "Put_LTP"]
+
+    merged = pd.merge(calls, puts, on="Strike", how="inner").fillna(0)
+    merged["Call_IV"] = (merged["Call_IV"] * 100).round(2)
+    merged["Put_IV"] = (merged["Put_IV"] * 100).round(2)
+
+    # Filter to strikes within ±15% of spot for clean visualization
+    merged = merged[(merged["Strike"] >= spot * 0.85) & (merged["Strike"] <= spot * 1.15)].reset_index(drop=True)
+    return merged
+
 def calculate_max_pain(df):
     strikes = df["Strike"].values
     pains = []
@@ -115,12 +142,46 @@ def calculate_max_pain(df):
 st.sidebar.header("⚙️ Dashboard Controls")
 data_mode = st.sidebar.radio(
     "Select Data Source",
-    ["NIFTY 50 (Sample)", "Infosys Ltd - INFY (Sample)", "Upload Custom Option Chain CSV"]
+    [
+        "NIFTY 50 (Sample)",
+        "Infosys Ltd - INFY (Sample)",
+        "Live Ticker (Yahoo Finance)",
+        "Upload Custom Option Chain CSV"
+    ]
 )
 
-if data_mode == "Upload Custom Option Chain CSV":
-    st.sidebar.info("Upload a CSV with columns: Strike, Call_OI, Call_Chg_OI, Call_IV, Call_LTP, Put_LTP, Put_IV, Put_Chg_OI, Put_OI")
-    uploaded_file = st.sidebar.file_uploader("Upload CSV", type=["csv"])
+currency = "₹"
+
+if data_mode == "Live Ticker (Yahoo Finance)":
+    currency = "$"
+    symbol = st.sidebar.text_input("Enter Yahoo Ticker (e.g., INFY, AAPL, NVDA, MSFT)", value="INFY").upper().strip()
+    try:
+        spot_price, expiries = get_live_expiries(symbol)
+        if spot_price and expiries:
+            selected_expiry = st.sidebar.selectbox("Select Expiry Date", expiries)
+            chain_df = get_live_chain(symbol, selected_expiry, spot_price)
+            if chain_df.empty:
+                st.sidebar.warning("No strikes near spot found; showing NIFTY sample.")
+                spot_price, chain_df = get_sample_chain("NIFTY 50 (Sample)")
+                currency = "₹"
+        else:
+            st.sidebar.warning("Options data unavailable for this ticker. Showing Infosys sample.")
+            spot_price, chain_df = get_sample_chain("Infosys Ltd - INFY (Sample)")
+            currency = "₹"
+    except Exception:
+        st.sidebar.warning("Could not fetch live feed right now. Showing Infosys sample.")
+        spot_price, chain_df = get_sample_chain("Infosys Ltd - INFY (Sample)")
+        currency = "₹"
+
+elif data_mode == "Upload Custom Option Chain CSV":
+    _, sample_template = get_sample_chain("NIFTY 50 (Sample)")
+    st.sidebar.download_button(
+        label="📥 Download Sample CSV Template",
+        data=sample_template.to_csv(index=False).encode("utf-8"),
+        file_name="sample_option_chain.csv",
+        mime="text/csv"
+    )
+    uploaded_file = st.sidebar.file_uploader("Upload Formatted CSV", type=["csv"])
     spot_price = st.sidebar.number_input("Current Spot Price", value=24250.0, step=10.0)
     if uploaded_file is not None:
         chain_df = pd.read_csv(uploaded_file)
@@ -130,7 +191,7 @@ else:
     spot_price, chain_df = get_sample_chain(data_mode)
 
 # ---------------------------------------------------------
-# 5. TOP KPI METRICS (OI, PCR, MAX PAIN, IMPLIED MOVE)
+# 5. TOP KPI METRICS & AUTOMATED ANALYST COMMENTARY
 # ---------------------------------------------------------
 total_call_oi = chain_df["Call_OI"].sum()
 total_put_oi = chain_df["Put_OI"].sum()
@@ -142,12 +203,25 @@ atm_strike = chain_df.loc[atm_idx, "Strike"]
 atm_straddle = chain_df.loc[atm_idx, "Call_LTP"] + chain_df.loc[atm_idx, "Put_LTP"]
 implied_move_pct = round((atm_straddle / spot_price) * 100, 2)
 
+# Key Resistance & Support Walls from Highest OI
+call_wall = chain_df.loc[chain_df["Call_OI"].idxmax(), "Strike"]
+put_wall = chain_df.loc[chain_df["Put_OI"].idxmax(), "Strike"]
+
 col1, col2, col3, col4, col5 = st.columns(5)
-col1.metric("Spot Price", f"₹{spot_price:,.1f}")
+col1.metric("Spot Price", f"{currency}{spot_price:,.2f}")
 col2.metric("Put-Call Ratio (PCR)", f"{pcr}", delta="Bullish Bias" if pcr > 1.0 else "Bearish/Cautious")
-col3.metric("Max Pain Strike", f"₹{max_pain:,.0f}")
-col4.metric("ATM Straddle Price", f"₹{atm_straddle:,.1f}")
-col5.metric("Implied Move (±)", f"±{implied_move_pct}%", f"±₹{atm_straddle:,.0f}")
+col3.metric("Max Pain Strike", f"{currency}{max_pain:,.0f}")
+col4.metric("ATM Straddle", f"{currency}{atm_straddle:,.2f}")
+col5.metric("Implied Move (±)", f"±{implied_move_pct}%", f"±{currency}{atm_straddle:,.1f}")
+
+# Automated Analyst Takeaway Box
+sentiment_text = "bullish put-writing support" if pcr >= 1.0 else "cautious call-writing overhead"
+st.info(
+    f"**💡 Analyst Takeaway:** Option positioning shows **{sentiment_text}** (PCR: **{pcr}**). "
+    f"Immediate support sits at the **{currency}{put_wall:,.0f}** Put OI wall while resistance caps near **{currency}{call_wall:,.0f}** Call OI. "
+    f"The ATM straddle at **{currency}{atm_strike:,.0f}** prices in an expected move of **±{implied_move_pct}%** "
+    f"(range: **{currency}{spot_price - atm_straddle:,.0f} – {currency}{spot_price + atm_straddle:,.0f}**) into expiry."
+)
 
 st.divider()
 
@@ -171,66 +245,3 @@ with tab1:
         x=chain_df["Strike"], y=chain_df["Put_OI"],
         name="Put OI (Support)", marker_color="#00CC96"
     ))
-    fig_oi.add_vline(x=spot_price, line_dash="dash", line_color="yellow", annotation_text="Spot")
-    fig_oi.update_layout(barmode="group", xaxis_title="Strike Price", yaxis_title="Open Interest (Contracts)", height=420)
-    st.plotly_chart(fig_oi, use_container_width=True)
-
-    c_left, c_right = st.columns(2)
-    with c_left:
-        st.subheader("Change in Open Interest (Fresh Buildup)")
-        fig_chg = go.Figure()
-        fig_chg.add_trace(go.Bar(x=chain_df["Strike"], y=chain_df["Call_Chg_OI"], name="Call Chg OI", marker_color="#FFA15A"))
-        fig_chg.add_trace(go.Bar(x=chain_df["Strike"], y=chain_df["Put_Chg_OI"], name="Put Chg OI", marker_color="#19D3F3"))
-        fig_chg.update_layout(barmode="group", height=320)
-        st.plotly_chart(fig_chg, use_container_width=True)
-
-    with c_right:
-        st.subheader("Implied Volatility (IV) Smile")
-        fig_iv = go.Figure()
-        fig_iv.add_trace(go.Scatter(x=chain_df["Strike"], y=chain_df["Call_IV"], mode="lines+markers", name="Call IV (%)"))
-        fig_iv.add_trace(go.Scatter(x=chain_df["Strike"], y=chain_df["Put_IV"], mode="lines+markers", name="Put IV (%)"))
-        fig_iv.update_layout(yaxis_title="Implied Volatility (%)", height=320)
-        st.plotly_chart(fig_iv, use_container_width=True)
-
-    with st.expander("View Full Option Chain Table"):
-        st.dataframe(chain_df, use_container_width=True)
-
-with tab2:
-    st.subheader("Black-Scholes Option Pricing & Sensitivity Engine")
-    g1, g2, g3 = st.columns(3)
-    with g1:
-        bs_spot = st.number_input("Spot Price (S)", value=float(spot_price), step=10.0)
-        bs_strike = st.number_input("Strike Price (K)", value=float(atm_strike), step=10.0)
-    with g2:
-        bs_dte = st.slider("Days to Expiry (DTE)", min_value=1, max_value=90, value=14)
-        bs_iv = st.slider("Implied Volatility (%)", min_value=5.0, max_value=80.0, value=18.0, step=0.5)
-    with g3:
-        bs_rf = st.number_input("Risk-Free Rate (%)", value=6.5, step=0.1)
-        bs_type = st.selectbox("Option Type", ["Call", "Put"])
-
-    greeks = black_scholes_greeks(bs_spot, bs_strike, bs_dte / 365.0, bs_rf / 100.0, bs_iv / 100.0, bs_type)
-    st.markdown("#### Theoretical Value & Greeks")
-    gk_cols = st.columns(5)
-    for idx, (k, v) in enumerate(greeks.items()):
-        gk_cols[idx].metric(k, v)
-
-with tab3:
-    st.subheader("Multi-Leg Strategy Payoff at Expiry")
-    strategy = st.selectbox(
-        "Select Strategy Setup",
-        ["Long Straddle (Earnings Volatility Play)", "Bull Call Spread (Moderately Bullish)", "Bear Put Spread (Moderately Bearish)"]
-    )
-
-    step_size = float(chain_df["Strike"].iloc[1] - chain_df["Strike"].iloc[0])
-    s_range = np.linspace(spot_price * 0.90, spot_price * 1.10, 150)
-
-    if strategy == "Long Straddle (Earnings Volatility Play)":
-        k1 = atm_strike
-        prem = atm_straddle
-        payoff = np.maximum(0, s_range - k1) + np.maximum(0, k1 - s_range) - prem
-        desc = f"Buy {k1} Call + Buy {k1} Put | Net Debit: ₹{prem:,.1f} | Breakevens: ₹{k1 - prem:,.0f} & ₹{k1 + prem:,.0f}"
-
-    elif strategy == "Bull Call Spread (Moderately Bullish)":
-        k_long = atm_strike
-        k_short = atm_strike + 2 * step_size
-        c_long = float(chain_df.loc[chain_df["Strike"] == k_long, "Call_LTP"].iloc[0])
