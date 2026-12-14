@@ -123,7 +123,6 @@ def get_live_chain(symbol, expiry, spot):
     merged["Call_IV"] = (merged["Call_IV"] * 100).round(2)
     merged["Put_IV"] = (merged["Put_IV"] * 100).round(2)
 
-    # Filter to strikes within ±15% of spot for clean visualization
     merged = merged[(merged["Strike"] >= spot * 0.85) & (merged["Strike"] <= spot * 1.15)].reset_index(drop=True)
     return merged
 
@@ -203,7 +202,6 @@ atm_strike = chain_df.loc[atm_idx, "Strike"]
 atm_straddle = chain_df.loc[atm_idx, "Call_LTP"] + chain_df.loc[atm_idx, "Put_LTP"]
 implied_move_pct = round((atm_straddle / spot_price) * 100, 2)
 
-# Key Resistance & Support Walls from Highest OI
 call_wall = chain_df.loc[chain_df["Call_OI"].idxmax(), "Strike"]
 put_wall = chain_df.loc[chain_df["Put_OI"].idxmax(), "Strike"]
 
@@ -214,7 +212,6 @@ col3.metric("Max Pain Strike", f"{currency}{max_pain:,.0f}")
 col4.metric("ATM Straddle", f"{currency}{atm_straddle:,.2f}")
 col5.metric("Implied Move (±)", f"±{implied_move_pct}%", f"±{currency}{atm_straddle:,.1f}")
 
-# Automated Analyst Takeaway Box
 sentiment_text = "bullish put-writing support" if pcr >= 1.0 else "cautious call-writing overhead"
 st.info(
     f"**💡 Analyst Takeaway:** Option positioning shows **{sentiment_text}** (PCR: **{pcr}**). "
@@ -245,3 +242,4 @@ with tab1:
         x=chain_df["Strike"], y=chain_df["Put_OI"],
         name="Put OI (Support)", marker_color="#00CC96"
     ))
+    fig_oi.add_vline(x=spot_price, line_dash="dash", line_color="yellow", annotation_text="Spot")
